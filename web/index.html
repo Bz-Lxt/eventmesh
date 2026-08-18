@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eventmesh</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;background:#0b1220;color:#e5eefc;line-height:1.5}
+header{padding:18px 28px;background:#111b2e;border-bottom:1px solid #243044;position:sticky;top:0;z-index:10}
+header h1{margin:0;font-size:18px;font-weight:600}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+nav button{background:#1b2942;color:#cdd9f0;border:1px solid #2c3a55;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:13px}
+nav button.active{background:#2563eb;border-color:#3b82f6;color:#fff}
+nav button:hover{border-color:#4b6494}
+main{padding:24px 28px;display:grid;gap:16px;max-width:1100px;margin:0 auto}
+.card{background:#152238;border:1px solid #243044;border-radius:10px;padding:16px}
+.card h2{margin:0 0 12px;font-size:15px;font-weight:600;color:#9fb4d4}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid #1f2c46;vertical-align:top}
+th{color:#8aa0c4;font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+td.mono,th.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px}
+.p-pending{background:#3b2f12;color:#fbbf24}
+.p-sent{background:#12352a;color:#34d399}
+.p-acked{background:#103a26;color:#86efac}
+.p-failed{background:#3a1414;color:#f87171}
+.p-dead{background:#2a1230;color:#c084fc}
+a{color:#7dd3fc;text-decoration:none}
+a:hover{text-decoration:underline}
+.muted{color:#7e8fac}
+.empty{padding:24px;text-align:center;color:#7e8fac}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.error{background:#3a1414;color:#fca5a5;border:1px solid #5b2020;border-radius:8px;padding:10px 14px;font-size:13px}
+.stat{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.stat div{background:#0e1830;border:1px solid #1f2c46;border-radius:8px;padding:12px}
+.stat b{display:block;font-size:22px;font-weight:600}
+.stat span{font-size:11px;color:#8aa0c4;text-transform:uppercase;letter-spacing:.04em}
+input,textarea{background:#0e1830;color:#e5eefc;border:1px solid #2c3a55;border-radius:6px;padding:7px 10px;font-size:13px;font-family:inherit;width:100%}
+label{display:block;font-size:12px;color:#9fb4d4;margin:8px 0 4px}
+button.primary{background:#2563eb;color:#fff;border:1px solid #3b82f6;border-radius:6px;padding:8px 16px;cursor:pointer;font-size:13px}
+button.primary:hover{background:#1d4ed8}
+</style>
+</head>
+<body>
+<header>
+<h1>eventmesh 运维页</h1>
+<nav>
+<button data-view="list" class="active">事件列表</button>
+<button data-view="detail">事件详情</button>
+<button data-view="recent">最近错误</button>
+<button data-view="routes">路由表</button>
+<button data-view="stats">状态</button>
+<button data-view="publish">发布</button>
+</nav>
+</header>
+<main id="root"></main>
+
+<script>
+const root=document.getElementById('root');
+const nav=document.querySelector('nav');
+let view='list';
+function esc(s){return (s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function cls(s){return 'p-'+esc(s);}
+function short(s,n){n=n||12;return s&&s.length>n?s.slice(0,n):s;}
+async function get(path){const r=await fetch(path);if(!r.ok)throw new Error(r.status+' '+await r.text());return r.json();}
+async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});const t=await r.text();let j;try{j=JSON.parse(t);}catch(e){j=t;}if(!r.ok)throw new Error(typeof j==='string'?j:(j&&j.error||r.status));return j;}
+function tag(s){return '<span class="tag '+cls(s)+'">'+esc(s)+'</span>';}
+function row(){return '<div class="row">';}
+function card(title,inner){return '<div class="card"><h2>'+esc(title)+'</h2>'+inner+'</div>';}
+
+async function renderList(){
+	const evs=await get('/v1/events?n=50');
+	if(!evs||!evs.length){root.innerHTML=card('事件列表','<div class="empty">暂无事件</div>');return;}
+	let h=card('事件列表','<table><thead><tr><th>ID</th><th>主题</th><th>正文</th><th>时间</th></tr></thead><tbody>'+
+		evs.map(e=>'<tr><td class="mono">'+esc(short(e.id,10))+'</td><td>'+esc(e.topic)+'</td><td>'+esc(short(e.body,40))+'</td><td class="mono">'+esc(e.created)+'</td></tr>').join('')+
+		'</tbody></table>');
+	root.innerHTML=h;
+}
+async function renderDetail(){
+	const id=prompt('事件 ID：');
+	if(!id){navTo('list');return;}
+	try{
+		const d=await get('/v1/events/'+encodeURIComponent(id));
+		let body=card('事件','<table>'+
+			'<tr><th>ID</th><td class="mono">'+esc(d.event.id)+'</td></tr>'+
+			'<tr><th>主题</th><td>'+esc(d.event.topic)+'</td></tr>'+
+			'<tr><th>正文</th><td>'+esc(d.event.body)+'</td></tr>'+
+			'<tr><th>时间</th><td class="mono">'+esc(d.event.created)+'</td></tr></table>');
+		let dlvs='<div class="empty">无投递</div>';
+		if(d.deliveries&&d.deliveries.length){
+			dlvs='<table><thead><tr><th>ID</th><th>Sink</th><th>状态</th><th>尝试</th><th>更新</th></tr></thead><tbody>'+
+				d.deliveries.map(x=>'<tr><td class="mono">'+esc(short(x.id,10))+'</td><td class="mono">'+esc(short(x.sink,30))+'</td><td>'+tag(x.status)+'</td><td>'+x.tries+'</td><td class="mono">'+esc(x.updated)+'</td></tr>').join('')+
+				'</tbody></table>';
+		}
+		root.innerHTML=body+card('投递',dlvs);
+	}catch(e){root.innerHTML='<div class="error">'+esc(e.message)+'</div>';}
+}
+async function renderRecent(){
+	const dlvs=await get('/v1/deliveries?n=30');
+	const deads=dlvs?(dlvs.filter?dlvs.filter(d=>d.status==='dead'||d.status==='failed'):[]):[];
+	if(!deads.length){root.innerHTML=card('最近错误','<div class="empty">暂无错误投递</div>');return;}
+	root.innerHTML=card('最近错误','<table><thead><tr><th>事件</th><th>Sink</th><th>状态</th><th>尝试</th><th>错误</th><th>更新</th></tr></thead><tbody>'+
+		deads.map(d=>'<tr><td class="mono">'+esc(short(d.event_id,10))+'</td><td class="mono">'+esc(short(d.sink,30))+'</td><td>'+tag(d.status)+'</td><td>'+d.tries+'</td><td>'+esc(short(d.last_error,40))+'</td><td class="mono">'+esc(d.updated)+'</td></tr>').join('')+
+		'</tbody></table>');
+}
+async function renderRoutes(){
+	const rs=await get('/v1/routes');
+	if(!rs||!rs.length){root.innerHTML=card('路由表','<div class="empty">暂无路由</div>');return;}
+	root.innerHTML=card('路由表','<table><thead><tr><th>ID</th><th>主题</th><th>Sink</th><th>状态</th><th>登记</th></tr></thead><tbody>'+
+		rs.map(r=>'<tr><td class="mono">'+esc(short(r.id,10))+'</td><td>'+esc(r.topic)+'</td><td class="mono">'+esc(short(r.sink,40))+'</td><td>'+(r.active?'<span class="tag p-sent">活跃</span>':'<span class="tag p-failed">停用</span>')+'</td><td class="mono">'+esc(r.created)+'</td></tr>').join('')+
+		'</tbody></table>');
+}
+async function renderStats(){
+	const s=await get('/v1/stats');
+	root.innerHTML=card('状态','<div class="stat">'+
+		'<div><b>'+s.events+'</b><span>事件</span></div>'+
+		'<div><b>'+s.routes+'</b><span>路由</span></div>'+
+		'<div><b>'+s.deliveries+'</b><span>投递</span></div>'+
+		'<div><b>'+s.dead+'</b><span>死信</span></div>'+
+		'</div>')+card('投递计数','<div class="stat">'+
+		'<div><b>'+s.pending+'</b><span>待投递</span></div>'+
+		'<div><b>'+s.sent+'</b><span>已投递</span></div>'+
+		'<div><b>'+s.acked+'</b><span>已确认</span></div>'+
+		'<div><b>'+s.failed+'</b><span>失败</span></div>'+
+		'</div>');
+}
+function renderPublish(){
+	root.innerHTML=card('登记路由',row()+
+		'<div><label>主题</label><input id="rt" placeholder="orders.created"></div>'+
+		'<div><label>Sink URL</label><input id="rs" placeholder="http://host:port/path"></div>'+
+		'</div><p><button class="primary" id="b-route">登记路由</button></p>')+
+		card('发布事件',row()+
+		'<div><label>主题</label><input id="pt" placeholder="orders.created"></div>'+
+		'<div><label>正文</label><textarea id="pb" rows="3" placeholder="事件正文"></textarea></div>'+
+		'</div><p><button class="primary" id="b-publish">发布事件</button></p>')+
+		'<div id="pres"></div>';
+	document.getElementById('b-route').onclick=async()=>{try{const r=await post('/v1/routes',{topic:rt.value,sink:rs.value});pres.innerHTML='<div class="card"><pre>已登记 '+esc(JSON.stringify(r,null,2))+'</pre></div>';}catch(e){pres.innerHTML='<div class="error">'+esc(e.message)+'</div>';}};
+	document.getElementById('b-publish').onclick=async()=>{try{const r=await post('/v1/events',{topic:pt.value,body:pb.value});pres.innerHTML='<div class="card"><pre>已发布 '+esc(JSON.stringify(r,null,2))+'</pre></div>';}catch(e){pres.innerHTML='<div class="error">'+esc(e.message)+'</div>';}};
+}
+const views={list:renderList,detail:renderDetail,recent:renderRecent,routes:renderRoutes,stats:renderStats,publish:renderPublish};
+function navTo(v){view=v;[...nav.querySelectorAll('button')].forEach(b=>b.classList.toggle('active',b.dataset.view===v));views[v]().catch(e=>root.innerHTML='<div class="error">'+esc(e.message)+'</div>');}
+nav.addEventListener('click',e=>{if(e.target.dataset.view)navTo(e.target.dataset.view);});
+navTo('list');
+</script>
+</body>
+</html>
